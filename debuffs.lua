@@ -27,6 +27,12 @@ local debuffs = {
 
 local Overwrites = require('overwrites')
 
+-- Performance: the bar list (entity lookups, names) is rebuilt at most REBUILD_MS apart, or at
+-- once when a packet may have changed it; frames in between only count each bar's time down.
+-- See UpdateDebuffs.  (Same scheme as buffs.lua.)
+local BarCache = { bars = nil, at = -math.huge, dirty = true }
+local REBUILD_MS = 100
+
 local EffectOverride = T{
     -- Dia
     [23]  = T{status=134}, -- I
@@ -177,6 +183,11 @@ end
 local function HandlePacket(e, act)
     if e.blocked then return end
 
+    -- these may add, end or clear a debuff: rebuild the bars on the next frame
+    if (e.id == 0x028 and act ~= false) or e.id == 0x029 or e.id == 0x000A then
+        BarCache.dirty = true
+    end
+
     if e.id == 0x028 then
         if act == nil then act = ParseActionPacket(e.data_modified) end
         if act then HandleAction(act) end
@@ -187,8 +198,14 @@ local function HandlePacket(e, act)
     end
 end
 
-local function UpdateDebuffs(timers)
+-- The time left on a debuff entry, in frames (60 per second)
+local function Remains(effect, now)
+    return effect.duration - ((now - effect.o_time) / 1000.0) * 60.0
+end
+
+local function BuildBars(now)
     local bars = {}
+    local e = AshitaCore:GetMemoryManager():GetEntity()
     for target, data in pairs(debuffs.debuffs) do
         if data then
             for id, effect in pairs(data.effects) do
@@ -196,26 +213,42 @@ local function UpdateDebuffs(timers)
                 local t_name = (t_entity and t_entity.Name) or 'Unknown'
 
                 local timer_name = ("%s (%s)"):fmt(effect.name, t_name)
-                local diff = ((ashita.time.clock()['ms'] - effect.o_time) / 1000.0) * 60.0
-                local remains = effect.duration - diff
+                local remains = Remains(effect, now)
                 if remains <= -OVERDUE_LIMIT then
                     -- Expired (or ran past its estimated duration) more than 5 seconds ago
                     debuffs.debuffs[target].effects[id] = nil
                 else 
-                    local e = AshitaCore:GetMemoryManager():GetEntity()
                     if bit.band(e:GetRenderFlags0(effect.t_index), 0x200) == 0x200 then
                         table.insert(bars, { name=timer_name, duration=effect.duration, 
                                              remains=remains, key=target, icon_id=id,
                                              filter_name=effect.name,
                                              start_time=(effect.c_time or effect.o_time),
-                                             target=(t_entity and t_entity.Name) or '' })
+                                             target=(t_entity and t_entity.Name) or '', src=effect })
                     end
                 end
             end
         end
     end
 
-    timers:render(bars)
+    return bars
+end
+
+local function UpdateDebuffs(timers)
+    local now = ashita.time.clock()['ms']
+    local c = BarCache
+    if c.dirty or c.bars == nil or now - c.at >= REBUILD_MS or now < c.at then
+        c.bars = BuildBars(now)
+        c.at = now
+        c.dirty = false
+    else
+        -- Between rebuilds only the time left moves (a debuff run out more than 5 seconds
+        -- is dropped by the panel's render, and from the list at the next rebuild)
+        for _, b in ipairs(c.bars) do
+            b.remains = Remains(b.src, now)
+        end
+    end
+
+    timers:render(c.bars)
 end
 
 -- Names offered by the Debuffs filter tab's search box
