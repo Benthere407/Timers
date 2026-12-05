@@ -3,7 +3,7 @@
 Timer bars for your **recasts**, the buffs you cast (**Durations**) and the debuffs you land on monsters (**Debuffs**),
 each in its own panel you can place, size, sort, filter and theme.
 
-Version 2.0.5, made for CatsEyeXI (VanaCore). It also runs on plain Ashita v4, where the themes use ImGui's own font.
+Version 2.0.6, made for CatsEyeXI (VanaCore). It also runs on plain Ashita v4, where the themes use ImGui's own font.
 
 ## Install
 
@@ -19,6 +19,17 @@ Version 2.0.5, made for CatsEyeXI (VanaCore). It also runs on plain Ashita v4, w
 | `/timers` | Open or close the settings window |
 | `/timers lock` / `/timers unlock` | Stop or allow moving the panels |
 | Shift + drag | Move a panel |
+
+## What's new in 2.0.6
+
+- **Much lighter on CPU**, most of all during AoE pulls. Nothing looks or works differently.
+  - Action packets are read once instead of twice, without the table copies per field, and packets from
+    monsters and players outside your party/alliance are skipped (nothing tracks those).
+  - Spell recasts are read 10 times a second instead of every frame, and count down smoothly in between.
+  - The Durations and Debuffs panels rebuild their lists 10 times a second, or right away when a packet changes
+    them, and only count down in between.
+  - Drawing the panels does far less each frame: hidden menu-style lines aren't hidden again every frame, and
+    text widths, clock text, filter names and colours are remembered.
 
 ## What's new in 2.0.5
 
