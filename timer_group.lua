@@ -497,8 +497,13 @@ function TimerGroup:reset_menu_bg_colors()
 end
 
 function TimerGroup:hide_menu_bg()
-    for _, p in ipairs(self.stripes or {}) do p.visible = false end
     self._stripe_sig = nil
+    -- Performance: this runs every frame while the menu style is off or a YunaUI theme draws
+    -- the panel, and turning off all 128 strips one by one each time cost hundreds of calls a
+    -- frame.  They stay off until update_menu_bg lays them again, so skip it when they are.
+    if self._stripes_hidden then return end
+    for _, p in ipairs(self.stripes or {}) do p.visible = false end
+    self._stripes_hidden = true
 end
 
 -- Lays the light/dark lines over the panel background.  Only does work when the panel's
@@ -519,6 +524,7 @@ function TimerGroup:update_menu_bg()
                                m.light_top, m.light_bottom, m.dark_top, m.dark_bottom }, '|')
     if sig == self._stripe_sig then return end
     self._stripe_sig = sig
+    self._stripes_hidden = false     -- (some may be shown below: hide_menu_bg must hide them again)
 
     if h <= 0 or w <= 0 then
         for _, p in ipairs(self.stripes) do p.visible = false end
@@ -588,8 +594,13 @@ function TimerGroup:filter_map()
 end
 
 function TimerGroup:is_name_visible(name)
+    return self:is_lname_visible(name:lower())
+end
+
+-- is_name_visible for a name already in lowercase
+function TimerGroup:is_lname_visible(lname)
     local m, f = self:filter_map()
-    local v = m[name:lower()]
+    local v = m[lname]
     if v == nil then return not f.only_checked end
     return v
 end
@@ -650,6 +661,22 @@ end
      blink=<true to blink the timer while it is still running>}
     opts (optional) overrides the saved sort: { sort_mode=<SortMode>, sort_reverse=<bool> }
 ]]
+-- A bar's filter name (FilterBaseName) and its lowercase, remembered per name: the names are a
+-- small set (spells, abilities, buffs, with targets), so the cache is just emptied if it grows big.
+local base_cache, base_count = {}, 0
+function BaseNameOf(name)
+    name = name or ''
+    local e = base_cache[name]
+    if e == nil then
+        if base_count >= 4096 then base_cache, base_count = {}, 0 end
+        local f = FilterBaseName(name)
+        e = { f, f:lower() }
+        base_cache[name] = e
+        base_count = base_count + 1
+    end
+    return e[1], e[2]
+end
+
 function TimerGroup:render(bars, opts)
     self:clear()
 
@@ -665,14 +692,16 @@ function TimerGroup:render(bars, opts)
     local live = {}
     self.live = live
     for _, b in ipairs(bars) do
-        local fname = FilterBaseName(b.filter_name or b.name)
+        -- (Performance: FilterBaseName and lower() made new strings for every bar every frame;
+        -- both are remembered per name now, see BaseNameOf)
+        local fname, lname = BaseNameOf(b.filter_name or b.name)
         if fname ~= '' then
-            self.seen[fname:lower()] = fname
-            live[fname:lower()] = fname
+            self.seen[lname] = fname
+            live[lname] = fname
         end
 
         local remains = b.remains or 0
-        if remains > -OVERDUE_LIMIT and (fname == '' or self:is_name_visible(fname)) then
+        if remains > -OVERDUE_LIMIT and (fname == '' or self:is_lname_visible(lname)) then
             table.insert(list, b)
         end
     end

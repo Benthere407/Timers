@@ -207,8 +207,22 @@ end
 
 local c4, P1, P2 = { 0, 0, 0, 0 }, { 0, 0 }, { 0, 0 }
 local function U4(r, g, b, a) c4[1], c4[2], c4[3], c4[4] = r, g, b, a; return imgui.GetColorU32(c4) end
+-- Performance: an ARGB colour as { r, g, b, a } (0..1), remembered: it was converted (a new table)
+-- several times per row per frame.  Callers only read the table.
+local v4_cache, v4_count = {}, 0
+local function V4(argb)
+    local v = v4_cache[argb]
+    if v == nil then
+        if v4_count >= 1024 then v4_cache, v4_count = {}, 0 end
+        v = helpers.color_u32_to_v4(argb)
+        v4_cache[argb] = v
+        v4_count = v4_count + 1
+    end
+    return v
+end
+
 local function UA(argb, alpha)                                  -- an ARGB colour, its alpha times alpha
-    local v = helpers.color_u32_to_v4(argb)
+    local v = V4(argb)
     return U4(v[1], v[2], v[3], v[4] * (alpha or 1))
 end
 local function RF(dl, x1, y1, x2, y2, col, r)
@@ -237,7 +251,46 @@ end
 
 local function text_w(s) return (xy(imgui.CalcTextSize(s))) end
 
+-- Performance: the rows measured every name and time text (CalcTextSize, and fit's search for
+-- where to cut a long name) every frame.  The widths only depend on the text and the font
+-- pushed, so draw_rows uses these, remembered per font (yuna.draw sets cur_font).
+local cur_font = nil
+local font_cache = {}        -- [font key] = { w = { [text] = width }, n = count, fit = { [text] = { [max_w] = text } } }
+local function font_tables()
+    local key = cur_font or ''
+    local c = font_cache[key]
+    if c == nil or c.n >= 4096 then
+        c = { w = {}, n = 0, fit = {} }
+        font_cache[key] = c
+    end
+    return c
+end
+local function text_wc(s)
+    local c = font_tables()
+    local w = c.w[s]
+    if w == nil then
+        w = text_w(s)
+        c.w[s] = w
+        c.n = c.n + 1
+    end
+    return w
+end
+
+local fit_raw
 local function fit(s, max_w)
+    local c = font_tables()
+    local byw = c.fit[s]
+    if byw == nil then byw = {}; c.fit[s] = byw end
+    local r = byw[max_w]
+    if r == nil then
+        r = fit_raw(s, max_w)
+        byw[max_w] = r
+        c.n = c.n + 1
+    end
+    return r
+end
+
+fit_raw = function(s, max_w)
     if max_w <= 0 then return '' end
     if text_w(s) <= max_w then return s end
     local lo, hi = 0, #s
@@ -249,7 +302,23 @@ local function fit(s, max_w)
 end
 
 -- YunaUI's clock: 1:02:03, 4:05, 37s.  Overdue timers count past zero: -3s
+local clock_text, clock_count = {}, 0
+local clock_raw
 local function clock(frames)
+    -- Performance: the text only changes once a second, so it is remembered by whole seconds
+    -- (negative for overdue timers) instead of formatted for every row every frame
+    local n = (frames < 0) and -math.ceil(-frames / 60) or math.max(0, math.ceil(frames / 60))
+    local t = clock_text[n]
+    if t == nil then
+        if clock_count >= 4096 then clock_text, clock_count = {}, 0 end
+        t = clock_raw(frames)
+        clock_text[n] = t
+        clock_count = clock_count + 1
+    end
+    return t
+end
+
+clock_raw = function(frames)
     if frames < 0 then return ('-%ds'):format(math.ceil(-frames / 60)) end
     local s = math.max(0, math.ceil(frames / 60))
     local h, m = math.floor(s / 3600), math.floor(s / 60) % 60
@@ -509,7 +578,7 @@ local function bar_color(group, s, b)
     if s.color_mode == 'time' then
         local secs, t, c = (b.remains or 0) / 60, s.thresholds, s.colors
         local u = (secs >= t.t75 and c.color100) or (secs >= t.t50 and c.color75) or (secs >= t.t25 and c.color50) or c.color25
-        return helpers.color_u32_to_v4(u)
+        return V4(u)
     end
     local kind = b.kind or PANEL_KIND[group.panel_id] or 'ja'
     return s.kinds[kind] or yuna.DEFAULTS.kinds[kind] or yuna.DEFAULTS.kinds.ja
@@ -597,19 +666,20 @@ local function draw_rows(group, s, st, list, count, left, top, width, height)
         end
 
         local ts = clock(remains)
-        local tw = text_w(ts)
+        local tw = text_wc(ts)
         local nm = fit(b.name or '', bw - tw - 10)
         local function at(align, tw_)                              -- the text's left edge for its alignment
             if align == 'center' then return x + math.floor((bw - tw_) / 2) end
             if align == 'right' then return x + bw - tw_ end
             return x
         end
-        local nx, ny = at(s.name_align, text_w(nm)) + s.name_font_offset_x, ry + s.name_font_offset_y
+        local nmw = text_wc(nm)
+        local nx, ny = at(s.name_align, nmw) + s.name_font_offset_x, ry + s.name_font_offset_y
         local tx, ty = at(s.time_align or 'right', tw) + s.timer_font_offset_x, ry + s.timer_font_offset_y
 
         if s.font_bg_visible then
             local fb = UA(s.font_bg_color, a)
-            RF(dl, nx - 2, ny, nx + text_w(nm) + 2, ny + lh, fb, 3)
+            RF(dl, nx - 2, ny, nx + nmw + 2, ny + lh, fb, 3)
             RF(dl, tx - 2, ty, tx + tw + 2, ty + lh, fb, 3)
         end
 
@@ -685,7 +755,10 @@ function yuna.draw(group, s, style, list, count, left, top, width, height)
     imgui.PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0)
     if imgui.Begin('##timers_yuna_' .. tostring(group.panel_id), { true }, window_flags()) then
         local pushed = push_font(s.font_family, s.font_height)
-        line_h[tostring(s.font_family) .. s.font_height] = imgui.GetTextLineHeight()
+        local lkey = tostring(s.font_family) .. s.font_height
+        line_h[lkey] = imgui.GetTextLineHeight()
+        -- (the text-width caches are per font: family, size, and whether its own font was pushed)
+        cur_font = lkey .. '|' .. tostring(line_h[lkey]) .. (pushed and '|f' or '|d')
         local ok, e = pcall(draw_rows, group, s, st, list, count, left, top, width, height)
         pop_font(pushed)
         if not ok and e ~= last_err then

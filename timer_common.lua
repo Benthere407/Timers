@@ -141,6 +141,17 @@ end
 -- panel can't go under one; it hides instead (a panel's Hide while a game menu is open).
 -- Read through the game's menu pointer, as XIUI and YunaUI do ('menu    inline' -> 'inline').
 local gMenuPtr = nil
+local menu_clean, menu_clean_n = {}, 0
+
+local function read_menu_name()
+    local sub = ashita.memory.read_uint32(gMenuPtr)
+    if sub == nil or sub == 0 then return '' end
+    local obj = ashita.memory.read_uint32(sub)
+    if obj == nil or obj == 0 then return '' end
+    local head = ashita.memory.read_uint32(obj + 4)
+    if head == nil or head == 0 then return '' end
+    return (ashita.memory.read_string(head + 0x46, 16) or '')
+end
 
 function GameMenuName()
     if gMenuPtr == nil then
@@ -148,18 +159,18 @@ function GameMenuName()
         gMenuPtr = (ok and p) or 0
     end
     if gMenuPtr == 0 then return '' end
-    local ok, name = pcall(function()
-        local sub = ashita.memory.read_uint32(gMenuPtr)
-        if sub == nil or sub == 0 then return '' end
-        local obj = ashita.memory.read_uint32(sub)
-        if obj == nil or obj == 0 then return '' end
-        local head = ashita.memory.read_uint32(obj + 4)
-        if head == nil or head == 0 then return '' end
-        return (ashita.memory.read_string(head + 0x46, 16) or '')
-    end)
+    local ok, name = pcall(read_menu_name)   -- (a named function: no new closure each frame)
     if not ok or type(name) ~= 'string' then return '' end
-    name = name:gsub('%z', ''):gsub('^%s*menu%s*', ''):gsub('%s+$', '')
-    return name
+    -- Performance: this runs every frame; the raw names are a handful of menus, so the cleaned
+    -- name (three gsubs) is remembered per raw name
+    local clean = menu_clean[name]
+    if clean == nil then
+        if menu_clean_n >= 256 then menu_clean, menu_clean_n = {}, 0 end
+        clean = name:gsub('%z', ''):gsub('^%s*menu%s*', ''):gsub('%s+$', '')
+        menu_clean[name] = clean
+        menu_clean_n = menu_clean_n + 1
+    end
+    return clean
 end
 
 -- Focused menus that don't count as a menu over the screen (typing in chat)
