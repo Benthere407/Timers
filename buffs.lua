@@ -36,6 +36,12 @@ local buffs = {
     buffs = T{},
 };
 
+-- Performance: the bar list (names, entity lookups, sorting, party grouping) is rebuilt at
+-- most REBUILD_MS apart, or at once when a packet may have changed it; frames in between only
+-- count each bar's time down.  See UpdateBuffs.
+local BarCache = { bars = nil, at = -math.huge, dirty = true }
+local REBUILD_MS = 100
+
 local BlockedSpells = T{
     24931,
 }
@@ -530,6 +536,7 @@ function SyncBuffs()
     local player = AshitaCore:GetMemoryManager():GetPlayer()
 
     if not target or not player then return end
+    BarCache.dirty = true
 
     if not buffs.buffs[target] then
         buffs.buffs[target] = {}
@@ -562,11 +569,20 @@ function SyncBuffs()
     end
 end
 
-local function HandlePacket(e)
+-- act: the 0x028 action packet already parsed by timers.lua's packet_in handler (parsed once
+-- for both buffs and debuffs), or false when it was skipped because no party/alliance member
+-- did it (nothing here tracks those).  nil parses it here, as before.
+local function HandlePacket(e, act)
     if e.blocked then return end
 
+    -- these may add, change or end a buff: rebuild the bars on the next frame
+    if (e.id == 0x028 and act ~= false) or e.id == 0x029 or e.id == 0x37 or e.id == 0x076 then
+        BarCache.dirty = true
+    end
+
     if e.id == 0x028 then
-        HandleAction(ParseActionPacket(e.data_modified))
+        if act == nil then act = ParseActionPacket(e.data_modified) end
+        if act then HandleAction(act) end
     elseif e.id == 0x029 then
         HandleActionMessage(e.data_modified)
     elseif e.id == 0x37 then -- Buffs changed due to Zone, or other
@@ -629,7 +645,7 @@ local function ApplyPartyOptions(bars)
                 table.insert(out, { name=('%s (Party)'):fmt(first.filter_name), duration=first.duration,
                                     remains=first.remains, key='party' .. b.g_key, icon_id=first.icon_id,
                                     filter_name=first.filter_name, start_time=first.start_time,
-                                    target='Party' })
+                                    target='Party', src=first.src })
             end
         elseif PartyOptions.show or not b.aoe or b.target_id == self_id then
             table.insert(out, b)
@@ -639,8 +655,21 @@ local function ApplyPartyOptions(bars)
     return out
 end
 
-local function UpdateBuffs(timers)
+-- bars come from pairs(), whose order can change between frames, so give the
+-- unsorted (Default) mode a fixed order: cast time, then name.  (Hoisted: no closure per frame.)
+local function ByStartThenName(a, b)
+    if a.start_time ~= b.start_time then return a.start_time < b.start_time end
+    return a.name < b.name
+end
+
+-- The time left on a buff entry, in frames (60 per second)
+local function Remains(v, now)
+    return v.duration - ((now - v.o_time) / 1000.0) * 60.0
+end
+
+local function BuildBars(now)
     local bars = T{}
+    local e = AshitaCore:GetMemoryManager():GetEntity()
 
     for p_id, data in pairs(buffs.buffs) do
         for id, effect in pairs(data.effects) do
@@ -654,13 +683,11 @@ local function UpdateBuffs(timers)
                     timer_name = ("%s (%s)"):fmt(v.name, t_entity.Name)
                 end
 
-                local diff = ((ashita.time.clock()['ms'] - v.o_time) / 1000.0) * 60.0
-                local remains = v.duration - diff
+                local remains = Remains(v, now)
                 if remains <= -OVERDUE_LIMIT then
                     -- Expired (or ran past its estimated duration) more than 5 seconds ago
                     buffs.buffs[p_id].effects[id][k] = nil
                 else
-                    local e = AshitaCore:GetMemoryManager():GetEntity()
                     if bit.band(e:GetRenderFlags0(v.t_index), 0x200) == 0x200 then
                         v.ttl = -1
                         table.insert(bars, { name=timer_name, duration=v.duration, remains=remains,
@@ -668,7 +695,7 @@ local function UpdateBuffs(timers)
                                              start_time=(v.c_time or v.o_time),
                                              target=(t_entity and t_entity.Name) or '',
                                              aoe=v.aoe, active=(v.duration > -1), o_time=v.o_time,
-                                             target_id=p_id })
+                                             target_id=p_id, src=v })
                     else
                         if v.ttl == -1 then v.ttl = ashita.time.clock()['s'] end
                         if ashita.time.clock()['s'] - v.ttl > 600 then
@@ -680,19 +707,36 @@ local function UpdateBuffs(timers)
         end
     end
 
-    -- bars come from pairs(), whose order can change between frames, so give the
-    -- unsorted (Default) mode a fixed order: cast time, then name
-    table.sort(bars, function(a, b)
-        if a.start_time ~= b.start_time then return a.start_time < b.start_time end
-        return a.name < b.name
-    end)
+    table.sort(bars, ByStartThenName)
 
-    timers:render(ApplyPartyOptions(bars))
+    return ApplyPartyOptions(bars)
+end
+
+local function UpdateBuffs(timers)
+    local now = ashita.time.clock()['ms']
+    local c = BarCache
+    if c.dirty or c.bars == nil or now - c.at >= REBUILD_MS or now < c.at then
+        c.bars = BuildBars(now)
+        c.at = now
+        c.dirty = false
+    else
+        -- Between rebuilds only the time left moves.  Every timer counts down at the same
+        -- rate, so the order and the "(Party)" grouping stay as they were built.
+        for _, b in ipairs(c.bars) do
+            if b.src then b.remains = Remains(b.src, now) end
+        end
+    end
+
+    timers:render(c.bars)
 end
 
 local function ShowPartyBuffs(show, combine)
-    PartyOptions.show = (show ~= false)
-    PartyOptions.combine = (combine == true)
+    show, combine = (show ~= false), (combine == true)
+    if PartyOptions.show ~= show or PartyOptions.combine ~= combine then
+        BarCache.dirty = true   -- (called every frame: rebuild only when an option changed)
+    end
+    PartyOptions.show = show
+    PartyOptions.combine = combine
 end
 
 -- Names offered by the Durations filter tab's search box

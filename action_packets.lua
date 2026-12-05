@@ -17,56 +17,62 @@
 * along with Timers.  If not, see <https://www.gnu.org/licenses/>.
 --]]
 
-function ParseActionPacket(packet)
+-- Performance: the packet used to be converted with packet:totable() once for every field
+-- read (~25 per target), so an AoE hitting 10 targets made ~120 throwaway 200+ entry tables.
+-- It is now converted once; callers that already have the table pass it as 'bytes'.
+function ParseActionPacket(packet, bytes)
     local retval = {}
     if string.byte(packet) ~= 0x28 then return retval end
 
-    retval['size'] = ashita.bits.unpack_be(packet:totable(), 32, 8)
-    retval['actor_id'] = ashita.bits.unpack_be(packet:totable(), 40, 32)
-    retval['target_count'] = ashita.bits.unpack_be(packet:totable(), 72, 10)
-    retval['type'] = ashita.bits.unpack_be(packet:totable(), 82, 4)
-    retval['param'] = ashita.bits.unpack_be(packet:totable(), 86, 16)
-    retval['unknown'] = ashita.bits.unpack_be(packet:totable(), 102, 16)
-    retval['recast'] = ashita.bits.unpack_be(packet:totable(), 118, 32)
+    local b = bytes or packet:totable()
+    local unpack_be = ashita.bits.unpack_be
+
+    retval['size'] = unpack_be(b, 32, 8)
+    retval['actor_id'] = unpack_be(b, 40, 32)
+    retval['target_count'] = unpack_be(b, 72, 10)
+    retval['type'] = unpack_be(b, 82, 4)
+    retval['param'] = unpack_be(b, 86, 16)
+    retval['unknown'] = unpack_be(b, 102, 16)
+    retval['recast'] = unpack_be(b, 118, 32)
     retval['targets'] = {}
 
     local offset = 150
     for i = 1, retval.target_count do
         local target = {}
         target['offset_start']                   = offset
-        target['id']                             = ashita.bits.unpack_be(packet:totable(), offset,     32)
-        target['action_count']                   = ashita.bits.unpack_be(packet:totable(), offset+32,   4)
+        target['id']                             = unpack_be(b, offset,     32)
+        target['action_count']                   = unpack_be(b, offset+32,   4)
         target['actions'] = {}
         offset = offset + 36
         for n = 1, target.action_count do
             local action = {}
             action['offset_start']               = offset
-            action['reaction']                   = ashita.bits.unpack_be(packet:totable(), offset,     5)
-            action['animation']                  = ashita.bits.unpack_be(packet:totable(), offset+5,  11)
-            action['effect']                     = ashita.bits.unpack_be(packet:totable(), offset+16,  5)
-            action['stagger']                    = ashita.bits.unpack_be(packet:totable(), offset+21,  6)
-            action['param']                      = ashita.bits.unpack_be(packet:totable(), offset+27, 17)
-            action['message']                    = ashita.bits.unpack_be(packet:totable(), offset+44, 10)
-            action['unknown']                    = ashita.bits.unpack_be(packet:totable(), offset+54, 31)
+            action['reaction']                   = unpack_be(b, offset,     5)
+            action['animation']                  = unpack_be(b, offset+5,  11)
+            action['effect']                     = unpack_be(b, offset+16,  5)
+            action['stagger']                    = unpack_be(b, offset+21,  6)
+            action['param']                      = unpack_be(b, offset+27, 17)
+            action['message']                    = unpack_be(b, offset+44, 10)
+            action['unknown']                    = unpack_be(b, offset+54, 31)
 
-            action['has_add_effect']             = ashita.bits.unpack_be(packet:totable(), offset+85,  1)
+            action['has_add_effect']             = unpack_be(b, offset+85,  1)
             action['has_add_effect']             = action.has_add_effect == 1
             offset = offset + 86
             if action.has_add_effect then
-                action['add_effect_animation']   = ashita.bits.unpack_be(packet:totable(), offset,     6)
-                action['add_effect_effect']      = ashita.bits.unpack_be(packet:totable(), offset+6,   4)
-                action['add_effect_param']       = ashita.bits.unpack_be(packet:totable(), offset+10, 17)
-                action['add_effect_message']     = ashita.bits.unpack_be(packet:totable(), offset+27, 10)
+                action['add_effect_animation']   = unpack_be(b, offset,     6)
+                action['add_effect_effect']      = unpack_be(b, offset+6,   4)
+                action['add_effect_param']       = unpack_be(b, offset+10, 17)
+                action['add_effect_message']     = unpack_be(b, offset+27, 10)
                 offset = offset + 37
             end
-            action['has_spike_effect']           = ashita.bits.unpack_be(packet:totable(), offset,     1)
+            action['has_spike_effect']           = unpack_be(b, offset,     1)
             action['has_spike_effect']           = action.has_spike_effect == 1
             offset = offset + 1
             if action.has_spike_effect then
-                action['spike_effect_animation'] = ashita.bits.unpack_be(packet:totable(), offset,     6)
-                action['spike_effect_effect']    = ashita.bits.unpack_be(packet:totable(), offset+6,   4)
-                action['spike_effect_param']     = ashita.bits.unpack_be(packet:totable(), offset+10, 14)
-                action['spike_effect_message']   = ashita.bits.unpack_be(packet:totable(), offset+24, 10)
+                action['spike_effect_animation'] = unpack_be(b, offset,     6)
+                action['spike_effect_effect']    = unpack_be(b, offset+6,   4)
+                action['spike_effect_param']     = unpack_be(b, offset+10, 14)
+                action['spike_effect_message']   = unpack_be(b, offset+24, 10)
                 offset = offset + 34
             end
             action['offset_end']                 = offset
@@ -77,4 +83,9 @@ function ParseActionPacket(packet)
     end
 
     return retval
+end
+
+-- The actor's server id, read without parsing the rest of the packet (same field as above)
+function ActionPacketActor(bytes)
+    return ashita.bits.unpack_be(bytes, 40, 32)
 end

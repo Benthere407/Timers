@@ -171,11 +171,15 @@ local function HandleActionMessage(data)
     end
 end
 
-local function HandlePacket(e)
+-- act: the 0x028 action packet already parsed by timers.lua's packet_in handler (parsed once
+-- for both buffs and debuffs), or false when it was skipped because no party/alliance member
+-- did it (nothing here tracks those).  nil parses it here, as before.
+local function HandlePacket(e, act)
     if e.blocked then return end
 
     if e.id == 0x028 then
-        HandleAction(ParseActionPacket(e.data_modified))
+        if act == nil then act = ParseActionPacket(e.data_modified) end
+        if act then HandleAction(act) end
     elseif e.id == 0x029 then
         HandleActionMessage(e.data_modified)
     elseif e.id == 0x000A then -- Zone Enter

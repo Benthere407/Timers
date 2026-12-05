@@ -320,7 +320,15 @@ end
 -- Writes the custom themes that changed since they were last written (each second at most)
 local last_tick = 0
 function themes.tick(force)
-    pcall(sync_layouts, false)
+    -- Performance: sync_layouts(false) only acts when a panel's theme changed (it then puts the
+    -- new theme's layout on at once), but it cut strings for every panel every frame.  So each
+    -- frame now only checks for a change; the full pass stays in the 1-second throttle below.
+    for _, g in pairs(themes.groups or {}) do
+        if g._layout_theme ~= ((g.settings and g.settings.theme) or 'default') then
+            pcall(sync_layouts, false)
+            break
+        end
+    end
     local now = os.clock()
     if not force and now - last_tick < 1 then return end
     last_tick = now

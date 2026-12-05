@@ -211,25 +211,43 @@ local function ProcessStratagems(timer)
     return ('Strategems [%d]'):fmt(charges), timer
 end
 
+-- Performance: GetStatusIconForName strips and lowercases the name (three gsubs) on every
+-- call; the answer for a name never changes, so remember it.
+local IconByName = {}
+local function IconFor(name)
+    local id = IconByName[name]
+    if id == nil then
+        id = GetStatusIconForName(name)
+        IconByName[name] = id
+    end
+    return id
+end
+
 local function Render(timers)
     local bars = {}
     -- kind (for the YunaUI theme's colours): sp one-hours (timer ids 0 and 254), ja abilities, ma spells
     for id, abil in pairs(recasts.abils) do
         table.insert(bars, { name=abil.Name, duration=abil.Duration, remains=abil.Remains, mode=TimerMode.LeftToRight,
-                             icon_id=GetStatusIconForName(abil.Name), start_time=abil.Start,
+                             icon_id=IconFor(abil.Name), start_time=abil.Start,
                              blink=(abil.Remains <= RECAST_BLINK_FRAMES),
                              kind=((id == 0 or id == 254) and 'sp' or 'ja') });
     end
 
     for _, spell in pairs(recasts.spells) do
+        -- (Remains only reaches 0 here between readings: the game drops a recast at 0)
+        if spell.Remains > 0 then
         table.insert(bars, { name=spell.Name, duration=spell.Duration, remains=spell.Remains, mode=TimerMode.LeftToRight,
-                             icon_id=GetStatusIconForName(spell.Name), start_time=spell.Start,
+                             icon_id=IconFor(spell.Name), start_time=spell.Start,
                              blink=(spell.Remains <= RECAST_BLINK_FRAMES), kind='ma' });
+        end
     end
 
     -- Recasts are always sorted with the longest remaining time at the bottom
     timers:render(bars, { sort_mode = SortMode.Remaining, sort_reverse = false })
 end
+
+local SPELL_SCAN_MS = 100     -- read the spell recasts 10 times a second
+local last_spell_scan = -math.huge
 
 local function UpdateRecasts(timers)
     local swapAbilities = {}
@@ -265,24 +283,39 @@ local function UpdateRecasts(timers)
     end
     recasts.abils = swapAbilities;
 
-    local swapSpells = {};
-    for i = 0, 1024 do
-        local timer = mmRecast:GetSpellTimer(i);
+    -- Performance: reading all 1025 spell timers every frame was the costliest part of this
+    -- panel.  They are read SPELL_SCAN_MS apart now; in between, each spell's time left counts
+    -- down from its last reading (timers are in frames, 60 per second), so the text stays smooth.
+    local now = ashita.time.clock()['ms']
+    if now - last_spell_scan >= SPELL_SCAN_MS or now < last_spell_scan then
+        last_spell_scan = now
+        local swapSpells = {};
+        for i = 0, 1024 do
+            local timer = mmRecast:GetSpellTimer(i);
 
-        if (timer > 0) then
-            local spell = {}
-            spell.Name = GetSpellName(i)
-            spell.Remains = timer
-            if recasts.spells[i] ~= nil then
-                spell.Duration = recasts.spells[i].Duration
-            else
-                spell.Duration = timer
+            if (timer > 0) then
+                local spell = {}
+                spell.Name = GetSpellName(i)
+                spell.Remains = timer
+                spell.Read = timer      -- the reading, and when it was taken
+                spell.ReadMs = now
+                if recasts.spells[i] ~= nil then
+                    spell.Duration = recasts.spells[i].Duration
+                else
+                    spell.Duration = timer
+                end
+                spell.Start = (recasts.spells[i] and recasts.spells[i].Start) or now
+                swapSpells[i] = spell
             end
-            spell.Start = (recasts.spells[i] and recasts.spells[i].Start) or ashita.time.clock()['ms']
-            swapSpells[i] = spell
+        end
+        recasts.spells = swapSpells
+    else
+        for _, spell in pairs(recasts.spells) do
+            spell.Remains = spell.Read - (now - spell.ReadMs) * 0.06
+            -- (a count that reaches 0 before the next reading is hidden by Render, not dropped,
+            -- so the reading keeps its Duration and Start if the game's timer is a frame behind)
         end
     end
-    recasts.spells = swapSpells
 
     Render(timers);
 end

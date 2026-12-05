@@ -380,6 +380,18 @@ function Timer:update()
     -- Overdue timers show how far past zero they are, e.g. -1.25s
     if self.remains < 0 then
         self.time_font.text = ('%.2fs'):fmt(self.remains / 60.0)
+    elseif self.remains >= 600 then
+        -- Performance: at 10s or more the text only changes once a second, so it is formatted
+        -- again only then.  It depends only on the whole seconds left and on whether the time is
+        -- exactly on a second (see format_timestamp), which is what the key holds.
+        local t = self.remains / 60
+        local ft = math.floor(t)
+        local key = (ft == t) and ft or (ft + 0.5)
+        if key ~= self._ts_key then
+            self._ts_key = key
+            self._ts_text = format_timestamp(self.remains)
+        end
+        self.time_font.text = self._ts_text
     else
         self.time_font.text = format_timestamp(self.remains)
     end

@@ -223,8 +223,25 @@ end);
 --]]
 ashita.events.register('packet_in', 'packet_in_cb', function(e)
     if gPacketData then gPacketData.HandlePacket(e) end
-    if gBuff then gBuff.HandlePacket(e) end
-    if gDebuff then gDebuff.HandlePacket(e) end
+
+    -- Performance: parse an action packet (0x028) once for both modules, and only when a
+    -- party/alliance member did it.  Buffs only track our own actions and debuffs only those
+    -- of party/alliance members (ActionIsLocal), so AoE packets from mobs and other players
+    -- are dropped after reading the actor id, without building the targets/actions tables.
+    local act = nil
+    if e.id == 0x028 and not e.blocked then
+        local bytes = e.data_modified:totable()
+        local actor = ActionPacketActor(bytes)
+        -- (slot 0 checked on its own too: buffs.lua compares to it without the active flag)
+        if actor == AshitaCore:GetMemoryManager():GetParty():GetMemberServerId(0) or ActionIsLocal(actor) then
+            act = ParseActionPacket(e.data_modified, bytes)
+        else
+            act = false
+        end
+    end
+
+    if gBuff then gBuff.HandlePacket(e, act) end
+    if gDebuff then gDebuff.HandlePacket(e, act) end
 end)
 
 --[[
